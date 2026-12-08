@@ -10,7 +10,7 @@
 // Outside the grader's container, MAKEFUN_OUTPUT_DIR stands in for /output:
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
 
-import { cpSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { closeSync, lstatSync, openSync, readdirSync, readSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -20,7 +20,20 @@ import { DOSSIER_MAX_BYTES, DOSSIER_MAX_IMAGES, DossierError, GAME_PATH_MAX_BYTE
 const here = fileURLToPath(new URL('.', import.meta.url));
 const out = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 
+// Remove everything inside `dir` without removing `dir` itself, so a stale
+// file from an earlier run can never leak into a fresh output. Missing dirs
+// are fine — the copy below creates them.
+function clearContents(dir: string): void {
+  if (!existsSync(dir)) return;
+  for (const entry of readdirSync(dir)) {
+    rmSync(join(dir, entry), { recursive: true, force: true });
+  }
+}
+
 mkdirSync(out, { recursive: true });
+clearContents(join(out, 'game'));
+clearContents(join(out, 'screenshots'));
+if (existsSync(join(out, 'dossier.json'))) rmSync(join(out, 'dossier.json'));
 cpSync(join(here, 'game'), join(out, 'game'), { recursive: true });
 mkdirSync(join(out, 'screenshots'), { recursive: true });
 if (existsSync(join(here, 'screenshots'))) cpSync(join(here, 'screenshots'), join(out, 'screenshots'), { recursive: true });
@@ -48,6 +61,24 @@ try {
   // the cap it is over, and exit 1. The grader keeps a run's output from you,
   // so a local run (above) is where you read this before you submit.
   console.error(refusalReport(out, 'game', caps, err));
+  process.exitCode = 1;
+}
+
+// Verify the finished output deterministically before declaring success:
+// the top-level entries must be exactly the expected set, in sorted order,
+// the playable page must be present, and the dossier must be a non-empty
+// file. Anything else means the handoff is incomplete — fail loudly
+// instead of handing the grader a broken /output.
+const expectedEntries = ['dossier.json', 'game', 'screenshots'];
+const actualEntries = readdirSync(out).sort();
+if (actualEntries.join('\0') !== expectedEntries.join('\0')) {
+  console.error(`main.ts: unexpected output entries: ${actualEntries.join(', ')} (expected ${expectedEntries.join(', ')})`);
+  process.exitCode = 1;
+} else if (!existsSync(join(out, 'game', 'index.html'))) {
+  console.error('main.ts: game/index.html is missing from the output');
+  process.exitCode = 1;
+} else if (lstatSync(join(out, 'dossier.json')).size === 0) {
+  console.error('main.ts: dossier.json in the output is empty');
   process.exitCode = 1;
 }
 
